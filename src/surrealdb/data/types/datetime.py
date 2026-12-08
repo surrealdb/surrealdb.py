@@ -39,10 +39,23 @@ class PreciseDatetime(datetime):
     the value back stored the truncated form, so an ordinary read-modify-write
     destroyed precision *in the database*.
 
-    Instances are ``datetime`` in every respect - ``isinstance`` holds, they
-    compare and sort against plain ``datetime`` values, and pickle and copy
-    round-trip - with the leftover nanoseconds kept in :attr:`nanosecond` so a
-    value read from SurrealDB can be written back unchanged.
+    Instances remain compatible with plain ``datetime`` values, and preserve
+    :attr:`nanosecond` when copied, pickled, or written back to SurrealDB.
+
+    Equality, ordering, and hashing use the inherited ``datetime`` behavior
+    at microsecond precision. Two instants in the same microsecond can compare
+    equal and collapse into one set entry. For UTC timestamps returned by
+    SurrealDB, use ``(value, value.nanosecond)`` as a key when sorting,
+    deduplicating, or choosing a pagination cursor::
+
+        >>> earlier = PreciseDatetime.from_seconds_and_nanos(1767225600, 123456100)
+        >>> later = PreciseDatetime.from_seconds_and_nanos(1767225600, 123456900)
+        >>> earlier == later
+        True
+        >>> max([earlier, later], key=lambda value: (value, value.nanosecond)) is later
+        True
+        >>> len({(value, value.nanosecond) for value in [earlier, later]})
+        2
 
     One limit is inherent: arithmetic goes through ``datetime``'s own
     constructors, which know nothing of the extra field, so a computed result
@@ -50,9 +63,6 @@ class PreciseDatetime(datetime):
 
         stored.nanosecond                    # 789
         (stored + timedelta(days=1)).nanosecond  # 0
-
-    Precision therefore survives storage and retrieval, but not computation -
-    which is strictly better than today, where it survives neither.
     """
 
     __slots__ = ("nanosecond",)
