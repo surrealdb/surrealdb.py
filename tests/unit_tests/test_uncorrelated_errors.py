@@ -26,7 +26,7 @@ import asyncio
 import pytest
 
 from surrealdb.connections.async_ws import AsyncWsSurrealConnection
-from surrealdb.errors import SurrealError, ValidationError
+from surrealdb.errors import SurrealError, UnexpectedResponseError, ValidationError
 
 WS_URL = "ws://localhost:8000"
 
@@ -143,6 +143,33 @@ async def test_closing_forgets_a_held_error() -> None:
 
     assert connection._uncorrelated_error is None
     assert connection._uncorrelated_for == set()
+
+
+async def test_a_text_frame_fails_pending_requests_with_its_text() -> None:
+    """A proxy can answer with a text frame, which carries no id and no CBOR."""
+    connection = _connection()
+    _pending(connection, "a", "b")
+    futures = list(connection.qry.values())
+    text = "413 too_large: the message is larger than 1048576 bytes"
+
+    connection._route_frame(text)
+
+    for fut in futures:
+        error = fut.exception()
+        assert isinstance(error, UnexpectedResponseError)
+        assert "text frame" in str(error)
+        assert text in str(error)
+    assert connection.qry == {}
+
+
+async def test_a_long_text_frame_is_clipped_in_the_error() -> None:
+    connection = _connection()
+    _pending(connection, "a")
+    fut = connection.qry["a"]
+
+    connection._route_frame("x" * 100_000)
+
+    assert len(str(fut.exception())) < 500
 
 
 @pytest.mark.parametrize("error", [ValidationError(kind="Validation", message="x")])
