@@ -131,6 +131,21 @@ _LIVE_QUEUE_BROKEN = object()
 # generator instead of being handed to the consumer.
 _LIVE_KILLED = "KILLED"
 
+_TEXT_FRAME_MAX_CHARS = 300
+
+
+def _clip_frame_text(text: str) -> str:
+    """Trim the text of a text frame for an error message.
+
+    The frame comes from whatever sits between the client and the server, such
+    as a proxy rejecting an oversized request, so its length is not ours to
+    trust.
+    """
+    stripped = text.strip()
+    if len(stripped) > _TEXT_FRAME_MAX_CHARS:
+        return stripped[:_TEXT_FRAME_MAX_CHARS] + "..."
+    return stripped
+
 
 def _current_task() -> "Task[Any] | None":
     """The running task, or ``None`` outside one."""
@@ -584,6 +599,14 @@ class AsyncWsSurrealConnection(
         # no-opped, and every later request registered a future that nothing
         # would ever resolve. The caller then waited forever, with no timeout
         # anywhere on this path.
+        if isinstance(data, str):
+            self._fail_pending(
+                UnexpectedResponseError(
+                    "the connection received an unsolicited websocket text frame: "
+                    f"{_clip_frame_text(data)}"
+                )
+            )
+            return
         try:
             response = decode(data, v2=self._v2)
         except Exception as exc:
