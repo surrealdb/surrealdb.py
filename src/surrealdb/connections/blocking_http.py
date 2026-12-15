@@ -217,7 +217,7 @@ class BlockingHttpSurrealConnection(SyncTemplate, UtilsMixin, ServerVersionMixin
         if not self._version_learned and message.method is not RequestMethod.VERSION:
             self._handshake()
         data = message.encoded(v2=self._v2)
-        url = f"{self.url.raw_url}/rpc"
+        url = self.url.join("/rpc")
         headers = {
             "Accept": CBOR2_MEDIA_TYPE,
             "Content-Type": CBOR2_MEDIA_TYPE if self._v2 else "application/cbor",

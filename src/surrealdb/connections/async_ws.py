@@ -379,7 +379,7 @@ class AsyncWsSurrealConnection(
         # second loop.
         self._reconnecting = False
         self._reconnect_task: Task[None] | None = None
-        self.raw_url: str = f"{self.url.raw_url}/rpc"
+        self.raw_url: str = self.url.join("/rpc")
         self.host: str | None = self.url.hostname
         self.port: int | None = self.url.port
         self.socket: Any = None  # WebSocket connection
@@ -1196,7 +1196,7 @@ class AsyncWsSurrealConnection(
         if (
             url is not None
             and self.socket is not None
-            and f"{Url(url).raw_url}/rpc" != self.raw_url
+            and Url(url).join("/rpc") != self.raw_url
         ):
             # Re-pointing an open connection has to replace the socket, or it
             # keeps talking to the previous endpoint while reporting the new
@@ -1220,7 +1220,7 @@ class AsyncWsSurrealConnection(
         # overwrite params if passed in
         if url is not None:
             self.url = Url(url)
-            self.raw_url = f"{self.url.raw_url}/rpc"
+            self.raw_url = self.url.join("/rpc")
             self.host = self.url.hostname
             self.port = self.url.port
 

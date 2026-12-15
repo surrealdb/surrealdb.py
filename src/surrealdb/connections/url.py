@@ -1,5 +1,5 @@
 from enum import Enum
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse
 
 from surrealdb.errors import InvalidUrlError, UnsupportedEngineError
 
@@ -48,8 +48,10 @@ class Url:
             path = parsed_url.path.rstrip("/")
             if path.endswith("/rpc"):
                 path = path[: -len("/rpc")]
-            self.raw_url = parsed_url._replace(path=path).geturl()
+            self._parsed: ParseResult | None = parsed_url._replace(path=path)
+            self.raw_url = self._parsed.geturl()
         else:
+            self._parsed = None
             self.raw_url = url
 
         scheme = url if url in _BARE_SCHEMES else parsed_url.scheme
@@ -66,3 +68,13 @@ class Url:
             self.port = parsed_url.port
         except ValueError as error:
             raise InvalidUrlError(f"Could not parse URL {url!r}: {error}") from error
+
+    def join(self, endpoint: str) -> str:
+        """The URL of *endpoint*, such as ``/rpc``, under this URL's path.
+
+        The query string and fragment stay at the end, where they belong.
+        """
+        endpoint = "/" + endpoint.lstrip("/")
+        if self._parsed is None:
+            return f"{self.raw_url}{endpoint}"
+        return self._parsed._replace(path=f"{self._parsed.path}{endpoint}").geturl()

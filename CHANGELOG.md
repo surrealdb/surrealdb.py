@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An endpoint URL with a query string or fragment, such as
+  `http://host:8000?tenant=a`, no longer has `/rpc`, `/health`, `/import` or
+  `/export` appended after the query. The path now goes before the query
+  (`/rpc?tenant=a`) on every transport.
+
 ## [3.0.2] - 2026-11-10
 
 ### Changed

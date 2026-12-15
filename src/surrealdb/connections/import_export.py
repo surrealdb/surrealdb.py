@@ -115,8 +115,8 @@ _CHUNK = 1 << 16
 _T = TypeVar("_T")
 
 
-def _base(url: Url) -> str:
-    rest = url.raw_url.split("://", 1)[1]
+def endpoint_url(url: Url, path: str) -> str:
+    rest = url.join(path).split("://", 1)[1]
     scheme = "https" if url.scheme in (UrlScheme.HTTPS, UrlScheme.WSS) else "http"
     return f"{scheme}://{rest}"
 
@@ -275,7 +275,7 @@ def _export_response(
     timeout: float | None,
     headers: dict[str, str],
 ) -> requests.Response:
-    endpoint = f"{_base(url)}/export"
+    endpoint = endpoint_url(url, "/export")
     body = options.body()
     try:
         if body is None:
@@ -369,7 +369,7 @@ def import_sql(
     database: str | None,
 ) -> None:
     """Import SurrealQL into the server behind *url*."""
-    endpoint = f"{_base(url)}/import"
+    endpoint = endpoint_url(url, "/import")
     deadline = _deadline(timeout)
     try:
         with _payload(data) as payload:
@@ -455,7 +455,7 @@ async def _aexport(
     take: Callable[[bytes], Awaitable[None]],
     start: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
-    endpoint = f"{_base(url)}/export"
+    endpoint = endpoint_url(url, "/export")
     headers = _headers(token, namespace, database)
     body = options.body()
     try:
@@ -495,7 +495,7 @@ async def aimport_sql(
     database: str | None,
 ) -> None:
     """The async counterpart of :func:`import_sql`."""
-    endpoint = f"{_base(url)}/import"
+    endpoint = endpoint_url(url, "/import")
     try:
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=timeout)
