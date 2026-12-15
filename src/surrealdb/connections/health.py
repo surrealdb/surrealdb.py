@@ -12,9 +12,9 @@ from surrealdb.errors import ConnectionUnavailableError, TransportTimeoutError
 
 def health_url(url: Url) -> str:
     """The ``/health`` endpoint for *url*, over HTTP whatever its scheme."""
-    rest = url.raw_url.split("://", 1)[1]
+    rest = url.join("/health").split("://", 1)[1]
     scheme = "https" if url.scheme in (UrlScheme.HTTPS, UrlScheme.WSS) else "http"
-    return f"{scheme}://{rest}/health"
+    return f"{scheme}://{rest}"
 
 
 def _unhealthy(endpoint: str, status: int) -> ConnectionUnavailableError:

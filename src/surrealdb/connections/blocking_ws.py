@@ -256,7 +256,7 @@ class BlockingWsSurrealConnection(
         self._reconnect_done.set()
         self._reconnect_failure: str | None = None
         self._reconnect_stop: threading.Event | None = None
-        self.raw_url: str = f"{self.url.raw_url}/rpc"
+        self.raw_url: str = self.url.join("/rpc")
         self.host: str | None = self.url.hostname
         self.port: int | None = self.url.port
         self._timeout: float | None = check_timeout("timeout", timeout)
@@ -382,7 +382,7 @@ class BlockingWsSurrealConnection(
             self._await_reconnect_locked(self._request_timeout())
         if url is not None:
             target = Url(url)
-            target_raw = f"{target.raw_url}/rpc"
+            target_raw = target.join("/rpc")
             if self.socket is not None and target_raw != self.raw_url:
                 self._shut()
             # Applied whether or not the socket had to go: skipping this when
