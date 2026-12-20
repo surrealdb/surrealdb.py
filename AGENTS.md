@@ -57,8 +57,8 @@ Authoritative instructions for agentic coding work in this repository. Scope: en
 
 ## SurrealDB version testing
 - Start local server for integration: `docker-compose up -d`.
-- Default version is latest stable; to target specific version: `SURREALDB_VERSION=v2.1.8 uv run scripts/run_tests.sh`.
-- For many versions: `./scripts/test-versions.sh v2.1.8` or set `SURREALDB_VERSION` env.
+- Default version is latest stable; to target specific version: `SURREALDB_VERSION=v2.1.8 docker compose up surrealdb -d`, then `SURREALDB_VERSION=v2.1.8 uv run pytest` (some tests read the variable).
+- For several versions side by side, use the compose profiles (`docker compose --profile v2-1 up -d` serves v2.1.9 on port 8021) and point the suite at one with `SURREALDB_PORT=8021 uv run pytest`. CI runs the suite against each version in the `surrealdb-version` matrix of `.github/workflows/ci.yml`.
 
 ## Code style – Python
 - Use type hints everywhere (functions, methods, module-level constants when helpful).
