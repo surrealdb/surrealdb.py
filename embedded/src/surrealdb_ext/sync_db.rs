@@ -21,7 +21,7 @@ pub struct SyncEmbeddedDB {
 #[pymethods]
 impl SyncEmbeddedDB {
     #[new]
-    fn new(url: String) -> PyResult<Self> {
+    fn new(py: Python<'_>, url: String) -> PyResult<Self> {
         let endpoint = if url.starts_with("mem://") {
             "memory".to_string()
         } else if url.starts_with("memory") {
@@ -51,29 +51,31 @@ impl SyncEmbeddedDB {
             .map_err(|e| {
                 PyErr::new::<PyRuntimeError, _>(format!("Failed to create runtime: {e}"))
             })?;
-        let kvs = runtime.block_on(async {
-            // `with_auth(true)` plus an owner session below, rather than the
-            // default `Datastore::new` (which leaves authentication disabled).
-            // With authentication off the engine skips every permission check
-            // for an anonymous session, and `invalidate()` - whose whole job is
-            // to drop the caller's identity - resets the session to exactly
-            // that. So invalidating *raised* privilege: a record user who could
-            // not read a `PERMISSIONS NONE` table, and could not run
-            // `INFO FOR ROOT`, could do both afterwards. Enabling
-            // authentication makes the post-invalidate session anonymous in the
-            // enforced sense, matching what the same call does over websocket
-            // and HTTP.
-            let ds = Datastore::builder()
-                .with_auth(true)
-                .build_with_path(&endpoint)
-                .await
-                .map_err(|e| {
-                    PyErr::new::<PyRuntimeError, _>(format!("Failed to create datastore: {e}"))
+        let kvs = py.detach(|| {
+            runtime.block_on(async {
+                // `with_auth(true)` plus an owner session below, rather than the
+                // default `Datastore::new` (which leaves authentication disabled).
+                // With authentication off the engine skips every permission check
+                // for an anonymous session, and `invalidate()` - whose whole job is
+                // to drop the caller's identity - resets the session to exactly
+                // that. So invalidating *raised* privilege: a record user who could
+                // not read a `PERMISSIONS NONE` table, and could not run
+                // `INFO FOR ROOT`, could do both afterwards. Enabling
+                // authentication makes the post-invalidate session anonymous in the
+                // enforced sense, matching what the same call does over websocket
+                // and HTTP.
+                let ds = Datastore::builder()
+                    .with_auth(true)
+                    .build_with_path(&endpoint)
+                    .await
+                    .map_err(|e| {
+                        PyErr::new::<PyRuntimeError, _>(format!("Failed to create datastore: {e}"))
+                    })?;
+                ds.bootstrap().await.map_err(|e| {
+                    PyErr::new::<PyRuntimeError, _>(format!("Failed to bootstrap datastore: {e}"))
                 })?;
-            ds.bootstrap().await.map_err(|e| {
-                PyErr::new::<PyRuntimeError, _>(format!("Failed to bootstrap datastore: {e}"))
-            })?;
-            Ok::<Arc<Datastore>, PyErr>(ds)
+                Ok::<Arc<Datastore>, PyErr>(ds)
+            })
         })?;
         // The embedded engine exposes a single implicit session: `attach`,
         // `detach` and client-side transactions all raise
@@ -113,14 +115,14 @@ impl SyncEmbeddedDB {
         _exc_value: &Bound<'a, PyAny>,
         _traceback: &Bound<'a, PyAny>,
     ) -> PyResult<()> {
-        self.close()
+        self.close(_exc_type.py())
     }
 
     fn connect(&self) -> PyResult<()> {
         Ok(())
     }
 
-    fn close(&self) -> PyResult<()> {
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
         let kvs = {
             let mut guard = self.inner.lock().map_err(|e| {
                 PyErr::new::<PyRuntimeError, _>(format!("Lock poisoned: {e}"))
@@ -128,8 +130,10 @@ impl SyncEmbeddedDB {
             guard.take().map(|inner| inner.kvs.clone())
         };
         if let Some(kvs) = kvs {
-            self.runtime.block_on(async move {
-                let _ = kvs.shutdown().await;
+            py.detach(|| {
+                self.runtime.block_on(async move {
+                    let _ = kvs.shutdown().await;
+                });
             });
         }
         Ok(())
@@ -145,47 +149,49 @@ impl SyncEmbeddedDB {
                 PyErr::new::<PyRuntimeError, _>("Database connection is closed")
             })?.clone()
         };
-        let result = self.runtime.block_on(async move {
-            // Bound request nesting with the same knob the server feeds its
-            // parsers (`SURREAL_MAX_OBJECT_PARSING_DEPTH`, default 100).
-            let recursion_limit = inner.kvs.parser_config().max_object_parsing_depth as usize;
-            let value = cbor::decode(&data, recursion_limit).map_err(|e| {
-                PyErr::new::<PyValueError, _>(format!("Failed to decode CBOR request: {e}"))
-            })?;
-            let obj = match value {
-                PublicValue::Object(o) => o,
-                _ => {
-                    return Err(PyErr::new::<PyValueError, _>(
-                        "Expected CBOR object for request",
-                    ))
-                }
-            };
-            let req = Request::from_object(obj).map_err(|e| {
-                PyErr::new::<PyValueError, _>(format!("Failed to parse request: {e}"))
-            })?;
-            let rid = req.id.clone();
-            let client_session = req.session_id.map(Uuid::from);
-            let session = client_session.unwrap_or(inner.session_id);
-            let txn = req.txn.map(Uuid::from);
-            let response = match RpcProtocol::execute(
-                inner.as_ref(),
-                txn,
-                session,
-                client_session,
-                req.method,
-                req.params,
-            )
-            .await
-            {
-                Ok(result) => DbResponse::success(rid, client_session, result),
-                Err(error) => DbResponse::failure(rid, client_session, error),
-            };
-            let response_value: PublicValue =
-                surrealdb_types::SurrealValue::into_value(response);
-            let out = cbor::encode(response_value).map_err(|e| {
-                PyErr::new::<PyValueError, _>(format!("Failed to encode CBOR response: {e}"))
-            })?;
-            Ok::<Vec<u8>, PyErr>(out)
+        let result = py.detach(|| {
+            self.runtime.block_on(async move {
+                // Bound request nesting with the same knob the server feeds its
+                // parsers (`SURREAL_MAX_OBJECT_PARSING_DEPTH`, default 100).
+                let recursion_limit = inner.kvs.parser_config().max_object_parsing_depth as usize;
+                let value = cbor::decode(&data, recursion_limit).map_err(|e| {
+                    PyErr::new::<PyValueError, _>(format!("Failed to decode CBOR request: {e}"))
+                })?;
+                let obj = match value {
+                    PublicValue::Object(o) => o,
+                    _ => {
+                        return Err(PyErr::new::<PyValueError, _>(
+                            "Expected CBOR object for request",
+                        ))
+                    }
+                };
+                let req = Request::from_object(obj).map_err(|e| {
+                    PyErr::new::<PyValueError, _>(format!("Failed to parse request: {e}"))
+                })?;
+                let rid = req.id.clone();
+                let client_session = req.session_id.map(Uuid::from);
+                let session = client_session.unwrap_or(inner.session_id);
+                let txn = req.txn.map(Uuid::from);
+                let response = match RpcProtocol::execute(
+                    inner.as_ref(),
+                    txn,
+                    session,
+                    client_session,
+                    req.method,
+                    req.params,
+                )
+                .await
+                {
+                    Ok(result) => DbResponse::success(rid, client_session, result),
+                    Err(error) => DbResponse::failure(rid, client_session, error),
+                };
+                let response_value: PublicValue =
+                    surrealdb_types::SurrealValue::into_value(response);
+                let out = cbor::encode(response_value).map_err(|e| {
+                    PyErr::new::<PyValueError, _>(format!("Failed to encode CBOR response: {e}"))
+                })?;
+                Ok::<Vec<u8>, PyErr>(out)
+            })
         })?;
         Ok(pyo3::types::PyBytes::new(py, &result).into())
     }
