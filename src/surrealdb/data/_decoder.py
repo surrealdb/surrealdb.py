@@ -12,7 +12,6 @@ import re
 import struct
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, NoReturn
 
@@ -75,7 +74,6 @@ _DECIMAL_SCALE_MAX = 28
 # exponent it also reads.
 _BIG_DECIMAL = re.compile(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 
-_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 _SIZED_INTS: dict[int, type[SizedInt]] = {
     constants.TAG_I8: I8,
@@ -421,18 +419,7 @@ def _datetime(value: Any) -> PreciseDatetime:
             f"the datetime {seconds} seconds from the epoch is outside the years 1 to "
             "9999 that Python's datetime holds"
         )
-    moment = _EPOCH + timedelta(seconds=seconds, microseconds=nanoseconds // 1000)
-    return PreciseDatetime(
-        moment.year,
-        moment.month,
-        moment.day,
-        moment.hour,
-        moment.minute,
-        moment.second,
-        moment.microsecond,
-        tzinfo=timezone.utc,
-        nanosecond=nanoseconds % 1000,
-    )
+    return PreciseDatetime.from_seconds_and_nanos(seconds, nanoseconds)
 
 
 def _duration(value: Any) -> Duration:

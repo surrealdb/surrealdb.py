@@ -3,6 +3,8 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, SupportsIndex, cast
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
 
 class Datetime:
     def __init__(self, dt: str):
@@ -84,9 +86,7 @@ class PreciseDatetime(datetime):
     ) -> "PreciseDatetime":
         """Build one from the ``[seconds, nanoseconds]`` pair SurrealDB sends."""
         microseconds, remainder = divmod(nanoseconds, 1000)
-        moment = datetime.fromtimestamp(seconds, timezone.utc) + timedelta(
-            microseconds=microseconds
-        )
+        moment = _EPOCH + timedelta(seconds=seconds, microseconds=microseconds)
         return cls(
             moment.year,
             moment.month,
