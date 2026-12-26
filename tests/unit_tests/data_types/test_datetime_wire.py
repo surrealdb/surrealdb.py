@@ -84,6 +84,34 @@ def test_parse_instant_keeps_nanoseconds_and_zone() -> None:
 
 
 @pytest.mark.parametrize(
+    ("seconds", "nanoseconds", "expected"),
+    [
+        (-62135596800, 1, dt.datetime.min.replace(tzinfo=UTC)),
+        (
+            -1,
+            987654321,
+            dt.datetime(1969, 12, 31, 23, 59, 59, 987654, tzinfo=UTC),
+        ),
+        (253402300799, 999999999, dt.datetime.max.replace(tzinfo=UTC)),
+    ],
+)
+def test_datetime_from_epoch_at_python_boundaries(
+    seconds: int, nanoseconds: int, expected: dt.datetime
+) -> None:
+    value = PreciseDatetime.from_seconds_and_nanos(seconds, nanoseconds)
+
+    assert value == expected
+    assert value.tzinfo is UTC
+    assert value.nanosecond == nanoseconds % 1000
+    frame = CBORTag(constants.TAG_DATETIME_COMPACT, [seconds, nanoseconds])
+    assert _frame(value) == frame
+    decoded = decode(encode(frame))
+    assert isinstance(decoded, PreciseDatetime)
+    assert decoded == expected
+    assert decoded.nanosecond == nanoseconds % 1000
+
+
+@pytest.mark.parametrize(
     "text", ["", "yesterday", "2026-13-01T00:00:00Z", "2026-01-01T00:00:00.1234567890Z"]
 )
 def test_a_datetime_that_is_not_one_is_refused_before_it_is_sent(text: str) -> None:
