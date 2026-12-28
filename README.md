@@ -588,6 +588,10 @@ with Surreal("ws://localhost:8000/rpc") as db:
   blocking connection supports only **one** concurrent subscriber. Use a
   separate connection per live subscription (or the async client, which
   fans notifications out to per-subscriber queues).
+- **Unread notifications are held in memory.** While you are subscribed, both
+  clients keep reading the socket even if your code is still busy with an
+  earlier notification, so a burst of changes waits its turn. If changes keep
+  arriving faster than you handle them, what is waiting keeps growing.
 
 ## Streaming queries
 
@@ -840,7 +844,8 @@ first, not the second.
   ahead, and undoes the moment anything else on the connection needs the reader.
   A slow consumer therefore holds a bounded number of frames rather than the
   rest of the answer, at the cost of the server pausing mid-query. The blocking
-  client reads only on demand and never held anything to begin with.
+  client reads only on demand and never held anything to begin with, except
+  while the connection has a live subscription, when it reads everything.
 - **One task, or one thread, per stream.** A stream is driven by whoever
   iterates it, and Python will not let two do so at once: closing an async
   generator while another task is awaiting a row from it raises

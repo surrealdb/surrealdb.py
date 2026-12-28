@@ -9,8 +9,8 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import Generator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager, suppress
 from types import TracebackType
 from typing import Any, cast, overload
 from uuid import UUID
@@ -139,6 +139,10 @@ _LIVE_KILLED_SENTINEL: dict[str, Any] = {"action": _LIVE_KILLED, "id": None}
 # reconnect: it ends with ConnectionUnavailableError rather than quietly.
 _LIVE_BROKEN_SENTINEL: dict[str, Any] = {"action": "BROKEN", "id": None}
 
+# How many unread messages ``websockets`` holds before it stops reading the
+# socket. This is its default, named here because `_set_read_limit` restores it.
+_READ_LIMIT = 16
+
 # The socket is held for the connection's life and closed by the transport,
 # not by a `with` block. websockets 17.1 warns on the first send of such a
 # socket unless `connect()` was given `legacy=True`, which keeps it working
@@ -155,6 +159,7 @@ def _release_live_queue(
     live_queues: dict[str, list["queue.Queue[dict[str, Any]]"]],
     suid: str,
     notifications: "queue.Queue[dict[str, Any]]",
+    set_read_limit: "weakref.WeakMethod[Callable[[bool], None]]",
 ) -> None:
     """Deregister one subscriber's queue. Safe to call twice."""
     queues = live_queues.get(suid)
@@ -164,6 +169,8 @@ def _release_live_queue(
         queues.remove(notifications)
     if not queues:
         live_queues.pop(suid, None)
+    if (restore := set_read_limit()) is not None:
+        restore(False)
 
 
 def _scope(session_id: UUID | None) -> dict[str, Any]:
@@ -337,6 +344,7 @@ class BlockingWsSurrealConnection(
                 ],
                 ping_interval=self._ping_interval,
                 ping_timeout=self._ping_timeout,
+                max_queue=_READ_LIMIT,
                 **_OPEN_DIRECTLY,
             )
         except TimeoutError as exc:
@@ -500,8 +508,45 @@ class BlockingWsSurrealConnection(
             else:
                 self._shut()
                 self._open_locked()
+        self._set_read_limit()
         if renew and not self._reconnecting:
             self._renew_locked()
+
+    def _set_read_limit(self, wait: bool = True) -> None:
+        """Lift the limit on unread messages while a live query is subscribed to.
+
+        Nothing here reads the socket while the caller handles a notification,
+        so at the limit ``websockets`` stops reading too. A server left holding
+        its notifications closes the connection, and a pong left behind them
+        makes the keepalive close it; the reconnect then carries on without the
+        changes that were lost. The async transport also keeps reading for as
+        long as a live query is subscribed to.
+
+        Otherwise the limit stays, so a slow reader of ``.rows()`` does not
+        hold the rest of the answer in memory, as it would if every socket were
+        opened with ``max_queue=None``. ``websockets`` has no public way to
+        change the limit of an open socket.
+
+        A subscription can end when its generator is collected, on any thread
+        and even on one that holds the lock below. It then passes *wait* as
+        false, and a new thread sets the limit if the lock is taken.
+        """
+        unread = getattr(self.socket, "recv_messages", None)
+        if unread is None:
+            return
+        if not unread.mutex.acquire(blocking=wait):
+            threading.Thread(target=self._set_read_limit, daemon=True).start()
+            return
+        try:
+            if not self.live_queues:
+                unread.high, unread.low = _READ_LIMIT, _READ_LIMIT // 4
+                return
+            unread.high = unread.low = None
+            if unread.paused:
+                unread.paused = False
+                unread.resume()
+        finally:
+            unread.mutex.release()
 
     def _send_frame_locked(self, message: RequestMessage) -> None:
         """Send *message*, reconnecting first if the socket turns out closed.
@@ -778,6 +823,7 @@ class BlockingWsSurrealConnection(
         for queues in list(self.live_queues.values()):
             for notifications in list(queues):
                 notifications.put(_LIVE_BROKEN_SENTINEL)
+        self.live_queues.clear()
         self._registry.clear()
         self._live_tracker.ended(broken=True)
         error = ConnectionUnavailableError(
@@ -821,21 +867,44 @@ class BlockingWsSurrealConnection(
         that will never carry it.
         """
         managed = self._registry.live.keys()
-        for logical, queues in self.live_queues.items():
+        for logical in list(self.live_queues):
             if logical not in managed:
-                for notifications in queues:
+                for notifications in self.live_queues.pop(logical, []):
                     notifications.put(_LIVE_BROKEN_SENTINEL)
         self._live_tracker.ended(keep=managed, broken=True)
 
     def _drop_socket(self) -> None:
         """Close and forget the socket, if any, keeping the session state."""
         if self.socket is not None:
-            try:
+            with suppress(Exception):
                 self.socket.close()
-            except Exception:
-                pass
+            try:
+                self._route_received_locked(self.socket)
             finally:
                 self.socket = None
+
+    def _route_received_locked(self, socket: ClientConnection) -> None:
+        """Hand live subscribers what a closed socket had already received.
+
+        One that is behind has changes waiting there, which would go with the
+        socket. Closing it comes first: until then ``websockets`` may still be
+        queueing the last of them.
+        """
+        while self.live_queues:
+            try:
+                data = socket.recv(timeout=0)
+            except (TimeoutError, WebSocketException, OSError):
+                return
+            try:
+                response = self.decode_response(
+                    data if isinstance(data, bytes) else data.encode(),
+                    "reading what a dropped connection had received",
+                    v2=self._v2,
+                )
+            except UnexpectedResponseError as exc:
+                self._emit("error", exc)
+                continue
+            self._route_foreign(response)
 
     def _restore_locked(self) -> None:
         """Replay every session, then every live query, on the new socket."""
@@ -1113,6 +1182,9 @@ class BlockingWsSurrealConnection(
         logical = self._logical_live(result)
         for notifications in self.live_queues.get(logical, []):
             notifications.put(result)
+        if result.get("action") == _LIVE_KILLED:
+            self.live_queues.pop(logical, None)
+            self._set_read_limit()
 
     def _logical_live(self, result: dict[str, Any]) -> str:
         """The id the caller holds for a notification's live query.
@@ -2491,8 +2563,9 @@ class BlockingWsSurrealConnection(
             self._registry.drop_live(suid)
 
         self._live_tracker.ended(suid)
-        for notifications in self.live_queues.get(suid, []):
+        for notifications in self.live_queues.pop(suid, []):
             notifications.put(_LIVE_KILLED_SENTINEL)
+        self._set_read_limit()
 
     def subscribe_live(
         self,
@@ -2538,6 +2611,7 @@ class BlockingWsSurrealConnection(
         suid = str(query_uuid)
         notifications: queue.Queue[dict[str, Any]] = queue.Queue()
         self.live_queues.setdefault(suid, []).append(notifications)
+        self._set_read_limit()
         subscription = self._iter_live(suid, notifications)
         # Registration is eager, so release has to be reachable without ever
         # iterating. A generator that is never started does not run its
@@ -2550,7 +2624,12 @@ class BlockingWsSurrealConnection(
         # `self`: a bound method here would keep the whole connection alive for
         # as long as the generator, trading one leak for another.
         weakref.finalize(
-            subscription, _release_live_queue, self.live_queues, suid, notifications
+            subscription,
+            _release_live_queue,
+            self.live_queues,
+            suid,
+            notifications,
+            weakref.WeakMethod(self._set_read_limit),
         )
         return subscription
 
@@ -2654,6 +2733,7 @@ class BlockingWsSurrealConnection(
                 queues.remove(notifications)
             if queues is not None and not queues:
                 self.live_queues.pop(suid, None)
+            self._set_read_limit(False)
 
     def attach(self) -> UUID:
         self._ensure_open()
@@ -2680,8 +2760,9 @@ class BlockingWsSurrealConnection(
             if live.session_id == session_id:
                 self._registry.drop_live(logical)
                 self._live_tracker.ended(logical)
-                for notifications in self.live_queues.get(logical, []):
+                for notifications in self.live_queues.pop(logical, []):
                     notifications.put(_LIVE_KILLED_SENTINEL)
+        self._set_read_limit()
 
     def begin(self, session_id: UUID | None = None) -> UUID:
         self._ensure_open()
@@ -2825,9 +2906,10 @@ class BlockingWsSurrealConnection(
         as on the async transport, while a dead socket found elsewhere breaks
         them, so a subscriber hears of the failure.
         """
-        for queues in self.live_queues.values():
-            for notifications in queues:
+        for queues in list(self.live_queues.values()):
+            for notifications in list(queues):
                 notifications.put(live_end)
+        self.live_queues.clear()
         # Streams get an error rather than a clean end: a caller iterating rows
         # asked for all of them, and a socket taken away mid-stream means it
         # will not get them. `_connect_locked` shuts a dead socket itself, so

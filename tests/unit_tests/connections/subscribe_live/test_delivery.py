@@ -266,6 +266,30 @@ def test_a_live_query_still_delivers_several_notifications(
         blocking_ws_connection_secondary.kill(live_id)
 
 
+def test_a_subscriber_that_falls_behind_still_receives_every_change(
+    blocking_ws_connection: BlockingWsSurrealConnection,
+    blocking_ws_connection_secondary: BlockingWsSurrealConnection,
+) -> None:
+    """Changes made while the caller is busy with an earlier one are not lost.
+
+    SurrealDB 3.3 closes a connection that leaves this many unread, and the
+    subscription then carried on after a reconnect without them. The server may
+    swap neighbouring changes, so only their presence is checked.
+    """
+    blocking_ws_connection.query("DEFINE TABLE OVERWRITE thing SCHEMALESS").execute()
+    subscription = blocking_ws_connection.live("thing")
+    changes = iter(subscription)
+    count = 1000
+    pad = "x" * 4000
+
+    for n in range(count):
+        blocking_ws_connection_secondary.create("thing", {"n": n, "pad": pad})
+
+    received = [_next_within(changes)["result"]["n"] for _ in range(count)]
+    subscription.kill()
+    assert sorted(received) == list(range(count))
+
+
 @pytest.mark.parametrize("action", ["CREATE", "UPDATE", "DELETE"])
 def test_real_notifications_are_not_mistaken_for_the_end(
     blocking_ws_connection: BlockingWsSurrealConnection,
