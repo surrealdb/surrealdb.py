@@ -178,7 +178,11 @@ class FakeSurreal(_Scripted):
     def notify(self, live_id: Any, action: str = "CREATE", record: Any = None) -> None:
         """Push a live notification on the newest socket."""
         frame = {"result": {"id": live_id, "action": action, "result": record}}
-        self._call(self._sockets[-1].send(encode(frame)))
+        self.send_raw(encode(frame))
+
+    def send_raw(self, frame: bytes) -> None:
+        """Push bytes as they are on the newest socket."""
+        self._call(self._sockets[-1].send(frame))
 
     def close(self) -> None:
         if self._server is not None:

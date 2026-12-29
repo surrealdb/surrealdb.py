@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A blocking live subscription no longer loses changes when they arrive faster
+  than the caller handles them. The client stopped reading the socket at 16
+  unread messages, which got the connection closed, by SurrealDB 3.3 or by the
+  client's own keepalive, and the reconnect carried on without the changes in
+  between and without an error. It now keeps reading while a live query is
+  subscribed to, as the async client does.
+
 ## [3.0.2] - 2026-11-10
 
 ### Changed
